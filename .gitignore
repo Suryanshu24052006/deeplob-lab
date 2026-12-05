@@ -1,0 +1,6 @@
+data/
+data_synthetic/
+results/*/best.pt
+__pycache__/
+*.egg-info/
+.venv/
