@@ -43,19 +43,80 @@ def split_matrix(mat: np.ndarray, horizon: int) -> tuple[np.ndarray, np.ndarray]
     return x, y
 
 
+LABEL_KINDS = ("fi2010", "future")
+
+
+def future_returns(x: np.ndarray, horizon: int, max_abs_ret: float = 0.05):
+    """Smoothed future return anchored at the CURRENT event, and a validity mask.
+
+    r_t = (mean(mid[t+1 .. t+k]) - mid[t]) / mid[t]
+
+    Unlike the shipped FI-2010 labels (which line up best with this formula anchored a few
+    events in the past, so the newest input events fall inside the label window), r_t uses
+    only prices strictly after t. Events whose next k steps cross a stock boundary
+    (a jump larger than max_abs_ret) or run past the end of the block are invalid.
+    """
+    mid = (x[:, 0].astype(np.float64) + x[:, 2]) / 2
+    n, k = len(mid), horizon
+    r = np.full(n, np.nan)
+    valid = np.zeros(n, dtype=bool)
+    if n <= k:
+        return r, valid
+    cs = np.concatenate([[0.0], np.cumsum(mid)])
+    t = np.arange(n - k)
+    fut = (cs[t + k + 1] - cs[t + 1]) / k
+    r[t] = (fut - mid[t]) / mid[t]
+    jump = np.abs(np.diff(mid)) / np.maximum(np.abs(mid[:-1]), 1e-12) > max_abs_ret
+    cj = np.concatenate([[0], np.cumsum(jump)])
+    valid[t] = (cj[t + k] - cj[t]) == 0
+    return r, valid
+
+
+def future_labels(x: np.ndarray, horizon: int, alpha: float) -> np.ndarray:
+    """Classes 0 up / 1 stationary / 2 down from future_returns; -1 marks invalid events."""
+    r, valid = future_returns(x, horizon)
+    y = np.full(len(x), -1, dtype=np.int64)
+    rv = r[valid]
+    y[valid] = np.where(rv > alpha, 0, np.where(rv < -alpha, 2, 1))
+    return y
+
+
+def matched_alpha(x: np.ndarray, horizon: int, stationary_share: float) -> float:
+    """Threshold giving the same share of 'stationary' as FI-2010 has at this horizon,
+    so the two label kinds are compared at equal class balance."""
+    r, valid = future_returns(x, horizon)
+    return float(np.quantile(np.abs(r[valid]), stationary_share))
+
+
 def load_split(data_dir: str | Path, horizon: int, val_frac: float = 0.2,
-               max_cols: int | None = None):
+               max_cols: int | None = None, labels: str = "fi2010"):
     """Chronological train/val split of days 1-7, and days 8-10 as test.
 
     The validation block is the LAST part of the training period, never a random sample,
     so no future information leaks into model selection.
+
+    labels="fi2010" uses the labels shipped with the dataset; labels="future" recomputes them
+    from prices strictly after each event (see future_returns), with the threshold fitted on
+    the training block only. Invalid events carry label -1 and are skipped by LOBWindows.
     """
+    if labels not in LABEL_KINDS:
+        raise ValueError(f"labels must be one of {LABEL_KINDS}")
     data_dir = Path(data_dir)
     train = load_matrix(data_dir / TRAIN_FILE, max_cols)
     cut = int(train.shape[1] * (1 - val_frac))
-    tr, va = train[:, :cut], train[:, cut:]
-    test = np.hstack([load_matrix(data_dir / f, max_cols) for f in TEST_FILES])
-    return split_matrix(tr, horizon), split_matrix(va, horizon), split_matrix(test, horizon)
+    tests = [load_matrix(data_dir / f, max_cols) for f in TEST_FILES]
+    tr, va = split_matrix(train[:, :cut], horizon), split_matrix(train[:, cut:], horizon)
+    te_parts = [split_matrix(m, horizon) for m in tests]
+    if labels == "future":
+        alpha = matched_alpha(tr[0], horizon, float(np.mean(tr[1] == 1)))
+        load_split.alpha = alpha
+        tr = (tr[0], future_labels(tr[0], horizon, alpha))
+        va = (va[0], future_labels(va[0], horizon, alpha))
+        te_parts = [(x, future_labels(x, horizon, alpha)) for x, _ in te_parts]
+    else:
+        load_split.alpha = None
+    te = (np.vstack([x for x, _ in te_parts]), np.concatenate([y for _, y in te_parts]))
+    return tr, va, te
 
 
 class LOBWindows(Dataset):
@@ -64,24 +125,29 @@ class LOBWindows(Dataset):
     Materialising every window would copy the data T times (about 4 GB for the training
     days at T=100), so each item slices the shared array instead.
     The label of a window is the label of its LAST event.
+
+    Windows whose label is -1 (invalid) are skipped; stride > 1 keeps every n-th window,
+    which cuts training time on CPU while still covering the whole period.
     """
 
-    def __init__(self, x: np.ndarray, y: np.ndarray, T: int = 100):
+    def __init__(self, x: np.ndarray, y: np.ndarray, T: int = 100, stride: int = 1):
         if len(x) < T:
             raise ValueError(f"need at least T={T} events, got {len(x)}")
         self.x = torch.from_numpy(x)
         self.y = torch.from_numpy(y)
         self.T = T
+        self.idx = np.flatnonzero(y[T - 1:] >= 0)[::stride]  # window start positions
 
     def __len__(self) -> int:
-        return len(self.x) - self.T + 1
+        return len(self.idx)
 
-    def __getitem__(self, i: int):
+    def __getitem__(self, j: int):
+        i = int(self.idx[j])
         window = self.x[i:i + self.T]          # (T, 40)
         return window.unsqueeze(0), self.y[i + self.T - 1]  # (1, T, 40), scalar
 
     def labels(self) -> np.ndarray:
-        return self.y[self.T - 1:].numpy()
+        return self.y[self.T - 1:].numpy()[self.idx]
 
 
 def class_weights(y: np.ndarray) -> torch.Tensor:

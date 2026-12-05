@@ -22,7 +22,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from deeplob_lab.data import HORIZON_ROW, TEST_FILES, load_matrix  # noqa: E402
 
 PAPER_F1 = {10: 83.40, 20: 72.82, 50: 80.35}  # DeepLOB, FI-2010 Setup 2 (arXiv:1808.03668)
-COLORS = {"all": "#2b6cb0", "returns": "#c05621", "book": "#718096"}
 plt.rcParams.update({"figure.dpi": 150, "font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
 
 
@@ -33,12 +32,15 @@ def collect(results: Path) -> list[dict]:
         cfg = r["config"]
         if "run" in r:
             runs.append({"model": cfg["model"], "features": "raw order book", "k": cfg["horizon"],
-                         "seed": cfg.get("seed", 0), "f1": r["test"]["f1_macro"], "acc": r["test"]["accuracy"],
-                         "curve": r.get("curve"), "deep": True})
+                         "labels": cfg.get("labels", "fi2010"), "seed": cfg.get("seed", 0),
+                         "f1": r["test"]["f1_macro"], "acc": r["test"]["accuracy"],
+                         "curve": r.get("curve"), "deep": True,
+                         "train_stride": cfg.get("train_stride", 1), "epochs_run": len(r.get("history", []))})
             continue
         for name in ("logreg", "gbm"):
             if name in r:
                 runs.append({"model": name, "features": cfg.get("feature_set", "all"), "k": cfg["horizon"],
+                             "labels": cfg.get("labels", "fi2010"),
                              "f1": r[name]["test"]["f1_macro"], "acc": r[name]["test"]["accuracy"],
                              "curve": r[name].get("curve"), "deep": False,
                              "max_cols": cfg.get("max_cols")})
@@ -60,49 +62,106 @@ def label_stats(data_dir: Path) -> tuple[dict, dict]:
     return shares, sample
 
 
-def fig_f1(runs: list[dict], out: Path) -> None:
-    base = [r for r in runs if not r["deep"] and r["model"] == "gbm"]
-    ks = sorted({r["k"] for r in base})
+def label_lag(data_dir: Path, shifts=range(-60, 21)) -> dict:
+    """Correlation between the shipped label (+1 up, -1 down, 0 otherwise) and the smoothed
+    future return anchored `s` events away from the labelled event, on one test file."""
+    m = load_matrix(data_dir / TEST_FILES[1]).astype(np.float64)
+    mid = (m[0] + m[2]) / 2
+    n = len(mid)
+    cs = np.concatenate([[0.0], np.cumsum(mid)])
+    jumps = np.flatnonzero(np.abs(np.diff(mid)) / mid[:-1] > 0.05)
+    t = np.arange(200, n - 200)
+    keep = np.ones(len(t), bool)
+    for b in jumps:
+        keep &= ~((t - 150 <= b) & (t + 150 >= b))
+    t = t[keep]
+    out = {"shifts": list(shifts)}
+    for k, row in ((10, 0), (50, 3), (100, 4)):
+        lab = m[-5 + row, t]
+        y = (lab == 1).astype(float) - (lab == 3)
+        cors = []
+        for sft in shifts:
+            tt = t + sft
+            r = ((cs[tt + k + 1] - cs[tt + 1]) / k - mid[tt]) / mid[tt]
+            cors.append(round(float(np.corrcoef(r, y)[0, 1]), 4))
+        out[str(k)] = cors
+    return out
+
+
+def fig_label_test(runs: list[dict], out: Path) -> None:
+    ks = sorted({r["k"] for r in runs if r["labels"] == "future"})
     if not ks:
         return
-    fs = ["all", "returns", "book"]
-    width = 0.25
-    fig, ax = plt.subplots(figsize=(7, 3.6))
-    for i, f in enumerate(fs):
-        vals = [next((r["f1"] for r in base if r["k"] == k and r["features"] == f), np.nan) for k in ks]
-        bars = ax.bar(np.arange(len(ks)) + (i - 1) * width, vals, width, color=COLORS[f],
-                      label={"all": "All 10 features", "returns": "Past returns only", "book": "Order book only"}[f])
-        ax.bar_label(bars, fmt="%.1f", fontsize=8, label_type="center", color="white")
-    for j, k in enumerate(ks):
-        if k in PAPER_F1:
-            ax.hlines(PAPER_F1[k], j - 1.6 * width, j + 1.6 * width, colors="black", linestyles="--", linewidth=1.2,
-                      label="DeepLOB, paper" if j == 0 else None)
-    ax.set_xticks(np.arange(len(ks)), [f"k = {k}" for k in ks])
-    ax.set_ylabel("Macro F1 (%)")
-    ax.set_ylim(0, 105)
-    ax.set_title("Past returns alone carry almost all of the baseline's skill", loc="left", fontsize=11)
-    ax.legend(frameon=False, fontsize=8, loc="upper left", ncol=4, bbox_to_anchor=(0, 1.0))
+    groups = [("gbm", "all", "Boosting,\nall features"), ("gbm", "returns", "Boosting,\npast returns"),
+              ("gbm", "book", "Boosting,\norder book"), ("logreg", "all", "Logistic,\nall features"),
+              ("deeplob", "raw order book", "DeepLOB\n(this repo)")]
+
+    def f1(model, feat, k, lab):
+        v = [r["f1"] for r in runs if r["model"] == model and r["features"] == feat and r["k"] == k and r["labels"] == lab]
+        return float(np.mean(v)) if v else np.nan
+
+    fig, axes = plt.subplots(1, len(ks), figsize=(5.4 * len(ks), 3.7), squeeze=False, sharey=True)
+    w = 0.38
+    for ax, k in zip(axes[0], ks):
+        g = [x for x in groups if not np.isnan(f1(x[0], x[1], k, "fi2010"))]
+        xs = np.arange(len(g))
+        for i, (lab, color, name) in enumerate((("fi2010", "#2b6cb0", "FI-2010 labels (as shipped)"),
+                                                ("future", "#c05621", "Future-only labels"))):
+            bars = ax.bar(xs + (i - 0.5) * w, [f1(m, f, k, lab) for m, f, _ in g], w, color=color, label=name)
+            ax.bar_label(bars, fmt="%.0f", fontsize=8, padding=2)
+        ax.axhline(100 / 3, color="black", linewidth=0.8, linestyle=":")
+        ax.set_xticks(xs, [x[2] for x in g], fontsize=8)
+        ax.set_title(f"k = {k}", loc="left", fontsize=10)
+        ax.set_ylim(0, 100)
+    axes[0][0].set_ylabel("Macro F1 (%)")
+    axes[0][0].text(-0.45, 100 / 3 + 1.5, "chance", fontsize=8, ha="left")
+    axes[0][0].legend(frameon=False, fontsize=8, loc="upper right")
+    fig.suptitle("Re-anchor the labels in the future and most of the skill disappears", x=0.02, ha="left", fontsize=11)
     fig.tight_layout()
-    fig.savefig(out / "f1_by_features.png")
+    fig.savefig(out / "label_test.png")
+    plt.close(fig)
+
+
+def fig_lag(lag: dict, out: Path) -> None:
+    fig, ax = plt.subplots(figsize=(7, 3.3))
+    for k, color in (("10", "#2b6cb0"), ("50", "#c05621"), ("100", "#718096")):
+        ax.plot(lag["shifts"], lag[k], color=color, label=f"k = {k}")
+        i = int(np.argmax(lag[k]))
+        ax.plot(lag["shifts"][i], lag[k][i], "o", color=color, markersize=4)
+    ax.axvline(0, color="black", linewidth=0.8, linestyle=":")
+    ax.text(0.5, ax.get_ylim()[1] * 0.95, "the labelled event", fontsize=8, va="top")
+    ax.set_xlabel("anchor of the future-return window, relative to the labelled event (events)")
+    ax.set_ylabel("correlation with label")
+    ax.set_title("FI-2010 labels match a price move that starts a few events BEFORE the label", loc="left", fontsize=11)
+    ax.legend(frameon=False, fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out / "label_lag.png")
     plt.close(fig)
 
 
 def fig_equity(runs: list[dict], out: Path) -> None:
-    sel = [r for r in runs if not r["deep"] and r["model"] == "gbm" and r["features"] == "all" and r["curve"]]
-    if not sel:
+    """Boosting (all features) trained on shipped vs future-only labels, before and after 1 bp costs."""
+    sel = [r for r in runs if r["model"] == "gbm" and r["features"] == "all" and r["curve"]]
+    ks = sorted({r["k"] for r in sel if r["labels"] == "future"})
+    if not ks:
         return
-    fig, axes = plt.subplots(1, len(sel), figsize=(3.6 * len(sel), 3.2), squeeze=False)
-    for ax, r in zip(axes[0], sorted(sel, key=lambda r: r["k"])):
-        c = r["curve"]
-        g, t = np.array(c["gross_cum"]), np.array(c["turnover_cum"])
-        for cost, style in ((0, "-"), (0.5, "--"), (1, ":")):
-            ax.plot(c["x"], g - t * cost / 1e4, style, color="#2b6cb0", label=f"{cost:g} bp cost")
+    fig, axes = plt.subplots(1, len(ks), figsize=(5.2 * len(ks), 3.4), squeeze=False)
+    for ax, k in zip(axes[0], ks):
+        for lab, color, name in (("fi2010", "#2b6cb0", "shipped labels"), ("future", "#c05621", "future-only labels")):
+            r = next((r for r in sel if r["k"] == k and r["labels"] == lab), None)
+            if r is None:
+                continue
+            c = r["curve"]
+            g, t = np.array(c["gross_cum"]), np.array(c["turnover_cum"])
+            ax.plot(c["x"], g, "-", color=color, label=f"{name} (F1 {r['f1']:.0f}), no cost")
+            ax.plot(c["x"], g - t * 1.0 / 1e4, ":", color=color, label=f"{name}, 1 bp per trade")
         ax.axhline(0, color="black", linewidth=0.6)
-        ax.set_title(f"k = {r['k']}, F1 {r['f1']:.1f}", loc="left", fontsize=10)
+        ax.set_title(f"k = {k}", loc="left", fontsize=10)
         ax.set_xlabel("decision number (hold k events)")
     axes[0][0].set_ylabel("cumulative return")
-    axes[0][0].legend(frameon=False, fontsize=8)
-    fig.suptitle("High F1 does not survive trading costs (gradient boosting, all features)", x=0.02, ha="left", fontsize=11)
+    axes[0][0].legend(frameon=False, fontsize=7.5, loc="upper left")
+    fig.suptitle("Lower F1, more profit: the honest labels predict moves that can still be traded "
+                 "(gradient boosting, all features)", x=0.02, ha="left", fontsize=10.5)
     fig.tight_layout()
     fig.savefig(out / "equity_curves.png")
     plt.close(fig)
@@ -147,13 +206,15 @@ def main() -> None:
 
     runs = collect(Path(a.results))
     shares, sample = label_stats(Path(a.data_dir)) if a.data_dir else ({}, {})
-    fig_f1(runs, assets)
+    lag = label_lag(Path(a.data_dir)) if a.data_dir else {}
+    fig_label_test(runs, assets)
     fig_equity(runs, assets)
     if shares:
         fig_labels(shares, sample, assets)
+        fig_lag(lag, assets)
 
     data = {"generated": date.today().isoformat(), "note": a.note, "paper_f1": PAPER_F1,
-            "runs": runs, "label_shares": shares, "mid_sample": sample}
+            "runs": runs, "label_shares": shares, "mid_sample": sample, "label_lag": lag}
     (docs / "data.js").write_text("window.DLAB = " + json.dumps(data, separators=(",", ":")) + ";\n")
     print(f"{len(runs)} runs -> docs/data.js, figures -> {assets}")
 

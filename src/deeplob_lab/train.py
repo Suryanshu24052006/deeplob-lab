@@ -59,6 +59,12 @@ def main(argv=None) -> dict:
     p.add_argument("--clip", type=float, default=1.0, help="gradient-norm clipping (0 = off)")
     p.add_argument("--amp", action="store_true", help="mixed precision on CUDA (faster on Colab/Kaggle GPUs)")
     p.add_argument("--max-cols", type=int, default=None, help="use only the first N events of each file (quick runs)")
+    p.add_argument("--labels", choices=["fi2010", "future"], default="fi2010",
+                   help="future = labels recomputed from prices strictly after each event (no overlap with the input)")
+    p.add_argument("--normalize", choices=["none", "zscore"], default="zscore",
+                   help="zscore = per-feature mean/std fitted on the training block only (prices ~0.26 and "
+                        "volumes ~0.003 in the DecPre files are otherwise on very different scales)")
+    p.add_argument("--train-stride", type=int, default=1, help="use every n-th training window (CPU runs)")
     p.add_argument("--num-workers", type=int, default=2)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="results")
@@ -66,20 +72,30 @@ def main(argv=None) -> dict:
     a = p.parse_args(argv)
 
     set_seed(a.seed)
-    run = f"{a.model}_k{a.horizon}_seed{a.seed}"
+    run = f"{a.model}_k{a.horizon}_seed{a.seed}" + ("_future" if a.labels == "future" else "")
     out = Path(a.out) / run
     out.mkdir(parents=True, exist_ok=True)
 
-    (xtr, ytr), (xva, yva), (xte, yte) = load_split(a.data_dir, a.horizon, max_cols=a.max_cols)
-    ds_tr, ds_va, ds_te = LOBWindows(xtr, ytr, a.T), LOBWindows(xva, yva, a.T), LOBWindows(xte, yte, a.T)
+    (xtr, ytr), (xva, yva), (xte, yte) = load_split(a.data_dir, a.horizon, max_cols=a.max_cols,
+                                                    labels=a.labels)
+    alpha = load_split.alpha
+    if a.normalize == "zscore":
+        mu, sd = xtr.mean(0), xtr.std(0) + 1e-8
+        xtr_n, xva_n, xte_n = ((v - mu) / sd for v in (xtr, xva, xte))
+    else:
+        xtr_n, xva_n, xte_n = xtr, xva, xte
+    ds_tr = LOBWindows(xtr_n.astype(np.float32), ytr, a.T, stride=a.train_stride)
+    ds_va = LOBWindows(xva_n.astype(np.float32), yva, a.T)
+    ds_te = LOBWindows(xte_n.astype(np.float32), yte, a.T)
     kw = dict(batch_size=a.batch_size, num_workers=a.num_workers, pin_memory=a.device.startswith("cuda"))
     dl_tr = DataLoader(ds_tr, shuffle=True, drop_last=True, **kw)
-    dl_va, dl_te = DataLoader(ds_va, **kw), DataLoader(ds_te, **kw)
+    kw_eval = {**kw, "batch_size": 4 * a.batch_size}  # no gradients, so bigger batches are fine
+    dl_va, dl_te = DataLoader(ds_va, **kw_eval), DataLoader(ds_te, **kw_eval)
     print(f"windows  train {len(ds_tr):,}  val {len(ds_va):,}  test {len(ds_te):,}")
 
     model = build_model(a.model, a.T).to(a.device)
     n_params = sum(t.numel() for t in model.parameters())
-    weights = class_weights(ytr).to(a.device) if a.class_weights else None
+    weights = class_weights(ytr[ytr >= 0]).to(a.device) if a.class_weights else None
     loss_fn = nn.CrossEntropyLoss(weight=weights)
     opt = torch.optim.Adam(model.parameters(), lr=a.lr, eps=a.adam_eps)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="min", factor=0.5, patience=max(1, a.patience // 3))
@@ -123,10 +139,10 @@ def main(argv=None) -> dict:
     model.load_state_dict(torch.load(out / "best.pt", map_location=a.device))
     te_pred, _ = predict(model, dl_te, a.device)
     test = report(ds_te.labels(), te_pred)
-    mids = mid_price(xte)[a.T - 1:]
+    mids = mid_price(xte)[a.T - 1:][ds_te.idx]
     trading = [backtest(mids, te_pred, c, hold=h) for h in (1, a.horizon) for c in (0.0, 0.5, 1.0, 2.0)]
 
-    result = {"run": run, "config": vars(a), "params": n_params, "best_epoch": best_epoch,
+    result = {"run": run, "config": vars(a), "params": n_params, "best_epoch": best_epoch, "label_alpha": alpha,
               "history": history, "test": test, "backtest": trading,
               "curve": equity_curve(mids, te_pred, hold=a.horizon)}
     (out / "metrics.json").write_text(json.dumps(result, indent=2))

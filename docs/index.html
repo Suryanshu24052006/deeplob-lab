@@ -4,20 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DeepLOB Lab: results dashboard</title>
-<meta name="description" content="Reproducing DeepLOB on FI-2010: baselines, a label-smoothing check and a cost-aware backtest.">
+<meta name="description" content="Reproducing DeepLOB on FI-2010, and a label test that removes most of the reported skill.">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="data.js"></script>
 <style>
   :root { --ink:#1a202c; --quiet:#4a5568; --line:#e2e8f0; --bg:#f7fafc; --card:#fff;
-          --all:#2b6cb0; --returns:#c05621; --book:#718096; --up:#2f855a; --down:#c53030; }
+          --ship:#2b6cb0; --fut:#c05621; --grey:#718096; --up:#2f855a; --down:#c53030; }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
   main { max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; }
   h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
   h2 { font-size: 19px; margin: 0 0 4px; }
-  .lead { color: var(--quiet); margin: 0 0 22px; max-width: 760px; }
+  .lead { color: var(--quiet); margin: 0 0 22px; max-width: 780px; }
   .note { font-size: 13px; color: var(--quiet); }
-  .cards { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px,1fr)); gap:14px; margin: 0 0 26px; }
+  .cards { display:grid; grid-template-columns: repeat(auto-fit, minmax(210px,1fr)); gap:14px; margin: 0 0 26px; }
   .card, section { background: var(--card); border:1px solid var(--line); border-radius: 10px; }
   .card { padding: 16px 18px; }
   .big { font-size: 30px; font-weight: 700; line-height: 1.1; }
@@ -34,7 +34,7 @@
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
   th { color: var(--quiet); font-weight: 600; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  a { color: var(--all); }
+  a { color: var(--ship); }
   footer { margin-top: 28px; font-size: 13px; color: var(--quiet); }
   ul { margin: 6px 0 0 18px; padding: 0; }
   li { margin: 3px 0; }
@@ -43,26 +43,29 @@
 <body>
 <main>
   <h1>DeepLOB Lab</h1>
-  <p class="lead">Reproducing <em>DeepLOB</em> (Zhang, Zohren &amp; Roberts, 2019) on the FI-2010 limit order book benchmark, and asking two questions the paper does not: how much of the score do simple features already reach, and does a high score make money after costs?</p>
+  <p class="lead">Reproducing <em>DeepLOB</em> (Zhang, Zohren &amp; Roberts, 2019) on the FI-2010 limit order book benchmark. The labels shipped with FI-2010 describe a price move that has already started when the label is assigned. Recompute them from strictly future prices and the same models fall from about 80 macro F1 to about 40, where chance is 33.</p>
   <p class="note" id="note"></p>
-
   <div class="cards" id="cards"></div>
 
   <section>
-    <h2>Past returns alone carry almost all of the baseline's skill</h2>
-    <p>Macro F1 on the test days. "Past returns" uses only recent mid-price changes and volatility; "order book" uses only spread and order imbalance. Dashed line: DeepLOB as reported in the paper.</p>
-    <div class="controls">
-      <label>Model <select id="f1model"><option value="gbm">Gradient boosting</option><option value="logreg">Logistic regression</option></select></label>
-    </div>
-    <div class="chart"><canvas id="f1chart"></canvas></div>
+    <h2>The label test</h2>
+    <p>Each model is trained and tested twice: once with the labels shipped in FI-2010, once with labels recomputed from prices strictly after the labelled event, at the same class balance. Dotted line: chance (33).</p>
+    <div class="controls"><label>Horizon <select id="ltk"></select></label></div>
+    <div class="chart"><canvas id="ltchart"></canvas></div>
+  </section>
+
+  <section>
+    <h2>Why: the labels lag the price</h2>
+    <p>Correlation between each shipped label and the smoothed future return, with the start of that return window moved relative to the labelled event. The peak sits before zero: 1–2 events early at k = 10, 4–5 at k = 50, 10–19 at k = 100 (training and test files agree). So the newest events in a model's input already lie inside the move its label describes.</p>
+    <div class="chart"><canvas id="lagchart"></canvas></div>
   </section>
 
   <section>
     <h2>Does a high F1 make money?</h2>
     <p>Long when the model says up, short when it says down, flat otherwise; each position is held for k events. Drag the cost slider to re-price every trade.</p>
     <div class="controls">
-      <label>Model <select id="eqmodel"><option value="gbm">Gradient boosting</option><option value="logreg">Logistic regression</option></select></label>
-      <label>Features <select id="eqfeat"><option value="all">All 10</option><option value="returns">Past returns only</option><option value="book">Order book only</option></select></label>
+      <label>Model <select id="eqmodel"></select></label>
+      <label>Labels <select id="eqlab"><option value="fi2010">FI-2010 (shipped)</option><option value="future">Future-only</option></select></label>
       <label>Horizon <select id="eqk"></select></label>
       <label>Cost <input type="range" id="eqcost" min="0" max="2" step="0.1" value="0"> <b id="eqcostv">0.0</b> bp</label>
     </div>
@@ -71,8 +74,8 @@
   </section>
 
   <section>
-    <h2>What the labels look like</h2>
-    <p>Left: label mix on the test days by horizon. Right: one stock's first 1,500 test events with its k = 10 labels; "up" labels cluster just after rises and "down" just after falls.</p>
+    <h2>What the shipped labels look like</h2>
+    <p>Left: label mix on the test days by horizon. Right: one stock's first 1,500 test events with its k = 10 labels; "up" labels sit on rises that are already under way.</p>
     <div class="two">
       <div class="chart"><canvas id="labchart"></canvas></div>
       <div class="chart"><canvas id="midchart"></canvas></div>
@@ -81,88 +84,99 @@
 
   <section>
     <h2>Results table</h2>
-    <p>Macro F1 (%) on FI-2010, Setup 2: train on days 1–7, test on days 8–10.</p>
+    <p>Macro F1 (%), FI-2010 Setup 2: train on days 1–7, test on days 8–10 (139k test events).</p>
     <table id="tbl"></table>
   </section>
 
   <section>
     <h2>Read before quoting</h2>
     <ul>
-      <li>FI-2010 labels compare smoothed mid-prices, so recent price moves already carry part of the answer. Always compare a deep model with the returns-only baseline.</li>
-      <li>Prices are normalised and trades fill at the mid-price, so returns are for comparing models, not money.</li>
-      <li>Each data file joins five stocks; the backtest skips the price jumps between them.</li>
-      <li>Baseline numbers here use a slice of the data (see the note above); full runs replace them.</li>
+      <li>Future-only labels use the same smoothing as FI-2010 (mean of the next k mid-prices against the current one) and a threshold fitted on the training days so the share of "stationary" matches the shipped labels.</li>
+      <li>DeepLOB here was trained on CPU with every 5th training window and at most 6 epochs, one seed. The notebook in the repo runs the full 3-seed GPU version.</li>
+      <li>Prices are normalised and trades fill at the mid-price, so returns compare models; they are not money.</li>
+      <li>Each data file joins five stocks; labels and trades that cross a stock boundary are skipped.</li>
     </ul>
   </section>
-
   <footer>
     Code: <a href="https://github.com/Suryanshu24052006/deeplob-lab">github.com/Suryanshu24052006/deeplob-lab</a> ·
     Paper: <a href="https://arxiv.org/abs/1808.03668">arXiv:1808.03668</a> ·
     Data built <span id="built"></span>
   </footer>
 </main>
-
 <script>
 (function () {
   const D = window.DLAB, C = getComputedStyle(document.documentElement);
   const col = n => C.getPropertyValue('--' + n).trim();
-  const FEAT = { all: 'All 10 features', returns: 'Past returns only', book: 'Order book only' };
-  const base = D.runs.filter(r => !r.deep);
-  const deep = D.runs.filter(r => r.deep);
-  const ks = [...new Set(base.map(r => r.k))].sort((a, b) => a - b);
-  const find = (m, f, k) => base.find(r => r.model === m && r.features === f && r.k === k);
+  const NAME = { 'gbm|all': 'Boosting, all features', 'gbm|returns': 'Boosting, past returns', 'gbm|book': 'Boosting, order book',
+                 'logreg|all': 'Logistic, all features', 'logreg|returns': 'Logistic, past returns', 'logreg|book': 'Logistic, order book',
+                 'deeplob|raw order book': 'DeepLOB (this repo)', 'transformer|raw order book': 'Transformer (this repo)' };
+  const key = r => r.model + '|' + r.features;
+  const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  const pick = (k, lab, kk) => D.runs.filter(r => key(r) === kk && r.k === k && r.labels === lab);
+  const f1 = (kk, k, lab) => mean(pick(k, lab, kk).map(r => r.f1));
+  const ks = [...new Set(D.runs.filter(r => r.labels === 'future').map(r => r.k))].sort((a, b) => a - b);
+  const order = Object.keys(NAME).filter(kk => D.runs.some(r => key(r) === kk));
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
   Chart.defaults.color = col('quiet');
-
   document.getElementById('note').textContent = D.note || '';
   document.getElementById('built').textContent = D.generated;
 
-  // Headline cards
+  // Cards
   const card = (big, text) => `<div class="card"><div class="big">${big}</div><p>${text}</p></div>`;
-  const k0 = ks[0], kN = ks[ks.length - 1];
-  const r0 = find('gbm', 'returns', k0), b0 = find('gbm', 'book', k0), aN = find('gbm', 'all', kN);
-  const cards = [];
-  if (r0) cards.push(card(r0.f1.toFixed(1), `macro F1 at k = ${k0} from past returns alone (gradient boosting)`));
-  if (b0) cards.push(card(b0.f1.toFixed(1), `macro F1 at k = ${k0} from order book features alone`));
-  if (aN && D.paper_f1[kN]) cards.push(card(aN.f1.toFixed(1), `gradient boosting at k = ${kN}, against ${D.paper_f1[kN]} reported for DeepLOB`));
-  if (aN && aN.curve) {
-    const c = aN.curve, n = c.gross_cum.length - 1;
-    const be = c.turnover_cum[n] > 0 ? 1e4 * c.gross_cum[n] / c.turnover_cum[n] : 0;
-    cards.push(card(be > 0 ? be.toFixed(2) + ' bp' : 'none', `break-even cost per trade at k = ${kN}; above it the strategy loses money`));
+  const kN = ks[ks.length - 1], cards = [];
+  const a1 = f1('gbm|all', kN, 'fi2010'), a2 = f1('gbm|all', kN, 'future');
+  if (a1 != null) cards.push(card(a1.toFixed(1), `boosting on 10 simple features at k = ${kN}, shipped labels (paper's DeepLOB: ${D.paper_f1[kN]})`));
+  if (a2 != null) cards.push(card(a2.toFixed(1), `the same model with future-only labels; chance is 33.3`));
+  const d1 = f1('deeplob|raw order book', kN, 'fi2010'), d2 = f1('deeplob|raw order book', kN, 'future');
+  if (d1 != null && d2 != null) cards.push(card(`${d1.toFixed(0)} → ${d2.toFixed(0)}`, `DeepLOB in this repo at k = ${kN}, shipped → future-only labels`));
+  const L = D.label_lag || {};
+  if (L.shifts) {
+    const peak = k => L.shifts[L[k].indexOf(Math.max(...L[k]))];
+    cards.push(card(`${-peak('10')} / ${-peak('50')}`, 'events by which the labels lag the price, at k = 10 / 50'));
   }
   document.getElementById('cards').innerHTML = cards.join('');
 
-  // F1 chart
-  const paperLines = { id: 'paperLines', afterDatasetsDraw(chart) {
-    const { ctx, scales: { x, y } } = chart; if (!x || !y || !chart.data.datasets.length) return;
-    const band = x.width / ks.length;
-    ctx.save(); ctx.strokeStyle = col('ink'); ctx.fillStyle = col('ink'); ctx.lineWidth = 2;
-    ctx.font = '12px ' + Chart.defaults.font.family; ctx.textAlign = 'right';
-    ks.forEach((k, i) => {
-      const v = D.paper_f1[k]; if (v == null) return;
-      const xc = x.getPixelForValue(i), half = band * 0.42, yy = y.getPixelForValue(v);
-      ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(xc - half, yy); ctx.lineTo(xc + half, yy); ctx.stroke();
-      ctx.setLineDash([]); ctx.fillText(`DeepLOB, paper: ${v}`, xc + half, yy - 7);
-    });
-    ctx.restore(); } };
-  const f1chart = new Chart(document.getElementById('f1chart'), {
-    type: 'bar', plugins: [paperLines],
-    data: { labels: ks.map(k => 'k = ' + k), datasets: [] },
-    options: { maintainAspectRatio: false, scales: { y: { min: 0, max: 105, title: { display: true, text: 'Macro F1 (%)' } } },
+  // Label test chart
+  const ltk = document.getElementById('ltk');
+  ltk.innerHTML = ks.map(k => `<option value="${k}">k = ${k}</option>`).join('');
+  ltk.value = String(kN);
+  const chance = { id: 'chance', afterDatasetsDraw(chart) {
+    const { ctx, scales: { x, y } } = chart; if (!x || !y) return;
+    const yy = y.getPixelForValue(100 / 3);
+    ctx.save(); ctx.strokeStyle = col('ink'); ctx.setLineDash([2, 3]); ctx.beginPath();
+    ctx.moveTo(x.left, yy); ctx.lineTo(x.right, yy); ctx.stroke(); ctx.restore(); } };
+  const ltchart = new Chart(document.getElementById('ltchart'), {
+    type: 'bar', plugins: [chance], data: { labels: [], datasets: [] },
+    options: { maintainAspectRatio: false, scales: { y: { min: 0, max: 100, title: { display: true, text: 'Macro F1 (%)' } } },
                plugins: { tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y.toFixed(1)}` } } } }
   });
-  function drawF1() {
-    const m = document.getElementById('f1model').value;
-    const sets = ['all', 'returns', 'book'].map(f => ({ label: FEAT[f], backgroundColor: col(f), order: 2,
-      data: ks.map(k => (find(m, f, k) || {}).f1 ?? null) }));
-    deep.forEach(r => { /* deep runs appear here once they exist */ });
-    f1chart.data.datasets = sets; f1chart.update();
+  function drawLT() {
+    const k = +ltk.value, rows = order.filter(kk => f1(kk, k, 'fi2010') != null);
+    ltchart.data.labels = rows.map(kk => NAME[kk]);
+    ltchart.data.datasets = [
+      { label: 'FI-2010 labels (shipped)', backgroundColor: col('ship'), data: rows.map(kk => f1(kk, k, 'fi2010')) },
+      { label: 'Future-only labels', backgroundColor: col('fut'), data: rows.map(kk => f1(kk, k, 'future')) }];
+    ltchart.update();
   }
-  document.getElementById('f1model').onchange = drawF1; drawF1();
+  ltk.onchange = drawLT; drawLT();
+
+  // Lag chart
+  if (L.shifts) {
+    new Chart(document.getElementById('lagchart'), {
+      type: 'line', data: { labels: L.shifts, datasets: [['10', 'ship'], ['50', 'fut'], ['100', 'grey']].map(([k, c]) => (
+        { label: 'k = ' + k, data: L[k], borderColor: col(c), borderWidth: 2, pointRadius: 0 })) },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+                 scales: { x: { title: { display: true, text: 'start of the future-return window, relative to the labelled event (events)' },
+                                ticks: { maxTicksLimit: 9 } },
+                           y: { title: { display: true, text: 'correlation with label' } } } }
+    });
+  }
 
   // Equity chart
-  const eqk = document.getElementById('eqk');
+  const eqm = document.getElementById('eqmodel'), eqk = document.getElementById('eqk');
+  eqm.innerHTML = order.map(kk => `<option value="${kk}">${NAME[kk]}</option>`).join('');
   eqk.innerHTML = ks.map(k => `<option value="${k}">k = ${k}</option>`).join('');
+  eqk.value = String(kN);
   const eqchart = new Chart(document.getElementById('eqchart'), {
     type: 'line', data: { datasets: [] },
     options: { maintainAspectRatio: false, parsing: false, animation: false, interaction: { mode: 'nearest', intersect: false },
@@ -171,26 +185,26 @@
                elements: { point: { radius: 0 } } }
   });
   function drawEq() {
-    const m = document.getElementById('eqmodel').value, f = document.getElementById('eqfeat').value;
-    const k = +eqk.value, cost = +document.getElementById('eqcost').value;
+    const kk = eqm.value, lab = document.getElementById('eqlab').value, k = +eqk.value;
+    const cost = +document.getElementById('eqcost').value;
     document.getElementById('eqcostv').textContent = cost.toFixed(1);
-    const r = find(m, f, k);
-    if (!r || !r.curve) { eqchart.data.datasets = []; eqchart.update(); return; }
+    const r = pick(k, lab, kk).find(r => r.curve);
+    if (!r) { eqchart.data.datasets = []; eqchart.update(); document.getElementById('eqsummary').textContent = 'No run for this combination.'; return; }
     const c = r.curve;
     const gross = c.x.map((x, i) => ({ x, y: c.gross_cum[i] }));
     const net = c.x.map((x, i) => ({ x, y: c.gross_cum[i] - c.turnover_cum[i] * cost / 1e4 }));
     eqchart.data.datasets = [
-      { label: 'Before costs', data: gross, borderColor: col('book'), borderWidth: 1.5 },
-      { label: `After ${cost.toFixed(1)} bp per trade`, data: net, borderColor: col('all'), borderWidth: 2 }];
+      { label: 'Before costs', data: gross, borderColor: col('grey'), borderWidth: 1.5 },
+      { label: `After ${cost.toFixed(1)} bp per trade`, data: net, borderColor: col('ship'), borderWidth: 2 }];
     eqchart.update();
     const n = c.x.length - 1, endNet = net[n].y, be = c.turnover_cum[n] > 0 ? 1e4 * c.gross_cum[n] / c.turnover_cum[n] : 0;
     document.getElementById('eqsummary').textContent =
       `F1 ${r.f1.toFixed(1)} · final return ${endNet >= 0 ? '+' : ''}${endNet.toFixed(4)} at ${cost.toFixed(1)} bp · ` +
       (be > 0 ? `break-even cost ${be.toFixed(2)} bp` : 'loses money even at zero cost');
   }
-  ['eqmodel', 'eqfeat', 'eqk', 'eqcost'].forEach(id => document.getElementById(id).oninput = drawEq); drawEq();
+  ['eqmodel', 'eqlab', 'eqk', 'eqcost'].forEach(id => document.getElementById(id).oninput = drawEq); drawEq();
 
-  // Label charts
+  // Shipped-label charts
   const LS = D.label_shares || {}, lk = Object.keys(LS).map(Number).sort((a, b) => a - b);
   if (lk.length) {
     new Chart(document.getElementById('labchart'), {
@@ -217,17 +231,12 @@
   }
 
   // Table
-  const rows = [['DeepLOB, paper', ...ks.map(k => D.paper_f1[k])]];
-  const deepModels = [...new Set(deep.map(r => r.model))];
-  deepModels.forEach(m => rows.push([m === 'deeplob' ? 'DeepLOB, this repo' : 'Transformer, this repo',
-    ...ks.map(k => { const v = deep.filter(r => r.model === m && r.k === k).map(r => r.f1);
-                     return v.length ? v.reduce((a, b) => a + b) / v.length : null; })]));
-  if (!deepModels.length) rows.push(['DeepLOB and Transformer, this repo', ...ks.map(() => 'GPU run pending')]);
-  [['gbm', 'Gradient boosting'], ['logreg', 'Logistic regression']].forEach(([m, name]) =>
-    ['all', 'returns', 'book'].forEach(f => rows.push([`${name}, ${FEAT[f].toLowerCase()}`, ...ks.map(k => (find(m, f, k) || {}).f1 ?? null)])));
-  const fmt = v => v == null ? '–' : typeof v === 'number' ? v.toFixed(2) : v;
-  document.getElementById('tbl').innerHTML = `<tr><th>Model</th>${ks.map(k => `<th class="num">k = ${k}</th>`).join('')}</tr>` +
-    rows.map(r => `<tr><td>${r[0]}</td>${r.slice(1).map(v => `<td class="num">${fmt(v)}</td>`).join('')}</tr>`).join('');
+  const cols = ks.flatMap(k => [[k, 'fi2010'], [k, 'future']]);
+  const fmt = v => v == null ? '–' : v.toFixed(2);
+  const head = `<tr><th>Model</th>${cols.map(([k, l]) => `<th class="num">k = ${k}, ${l === 'fi2010' ? 'shipped' : 'future-only'}</th>`).join('')}</tr>`;
+  const paper = `<tr><td>DeepLOB, paper</td>${cols.map(([k, l]) => `<td class="num">${l === 'fi2010' && D.paper_f1[k] ? D.paper_f1[k].toFixed(2) : '–'}</td>`).join('')}</tr>`;
+  document.getElementById('tbl').innerHTML = head + paper + order.map(kk =>
+    `<tr><td>${NAME[kk]}</td>${cols.map(([k, l]) => `<td class="num">${fmt(f1(kk, k, l))}</td>`).join('')}</tr>`).join('');
 })();
 </script>
 </body>

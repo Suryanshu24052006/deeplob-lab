@@ -1,0 +1,62 @@
+{
+ "Train_Dst_NoAuction_DecPre_CF_7.txt": {
+  "events": 200000,
+  "by_k": {
+   "10": {
+    "corr_at_0": 0.084,
+    "best_shift": -2,
+    "corr_best": 0.35
+   },
+   "20": {
+    "corr_at_0": 0.203,
+    "best_shift": -2,
+    "corr_best": 0.355
+   },
+   "30": {
+    "corr_at_0": 0.165,
+    "best_shift": -3,
+    "corr_best": 0.357
+   },
+   "50": {
+    "corr_at_0": 0.137,
+    "best_shift": -5,
+    "corr_best": 0.356
+   },
+   "100": {
+    "corr_at_0": 0.078,
+    "best_shift": -19,
+    "corr_best": 0.34
+   }
+  }
+ },
+ "Test_Dst_NoAuction_DecPre_CF_8.txt": {
+  "events": 52172,
+  "by_k": {
+   "10": {
+    "corr_at_0": 0.075,
+    "best_shift": -2,
+    "corr_best": 0.434
+   },
+   "20": {
+    "corr_at_0": 0.224,
+    "best_shift": -1,
+    "corr_best": 0.426
+   },
+   "30": {
+    "corr_at_0": 0.171,
+    "best_shift": -2,
+    "corr_best": 0.422
+   },
+   "50": {
+    "corr_at_0": 0.139,
+    "best_shift": -4,
+    "corr_best": 0.415
+   },
+   "100": {
+    "corr_at_0": 0.109,
+    "best_shift": -10,
+    "corr_best": 0.403
+   }
+  }
+ }
+}

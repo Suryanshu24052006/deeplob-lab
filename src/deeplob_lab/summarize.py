@@ -36,7 +36,8 @@ def collect(results_dir: str | Path) -> list[dict]:
             hold = max(t.get("hold", 1) for t in res["backtest"])
             at1 = next((t for t in res["backtest"] if t["cost_bps"] == 1.0 and t.get("hold", 1) == hold),
                        res["backtest"][0])
-            rows.append({"model": name, "horizon": cfg["horizon"], "seed": cfg.get("seed", 0),
+            rows.append({"model": name, "horizon": cfg["horizon"], "labels": cfg.get("labels", "fi2010"),
+                         "seed": cfg.get("seed", 0),
                          "f1": res["test"]["f1_macro"], "acc": res["test"]["accuracy"],
                          "net_1bp": at1["net_return"], "break_even": _break_even(res["backtest"])})
     return rows
@@ -45,15 +46,15 @@ def collect(results_dir: str | Path) -> list[dict]:
 def to_markdown(rows: list[dict]) -> str:
     groups = defaultdict(list)
     for r in rows:
-        groups[(r["model"], r["horizon"])].append(r)
-    lines = ["| Model | k | Runs | Macro F1 | Accuracy | Net return at 1 bp, held k events | Break-even cost (bp) |",
-             "| --- | --- | --- | --- | --- | --- | --- |"]
-    for (model, k), g in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        groups[(r["model"], r["horizon"], r.get("labels", "fi2010"))].append(r)
+    lines = ["| Model | k | Labels | Runs | Macro F1 | Accuracy | Net return at 1 bp, held k events | Break-even cost (bp) |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for (model, k, lab), g in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][0])):
         f1, acc = np.array([x["f1"] for x in g]), np.array([x["acc"] for x in g])
         net = np.mean([x["net_1bp"] for x in g])
         be = ", ".join(sorted({x["break_even"] for x in g}))
         pm = lambda v: f"{v.mean():.2f} ± {v.std():.2f}" if len(v) > 1 else f"{v.mean():.2f}"
-        lines.append(f"| {model} | {k} | {len(g)} | {pm(f1)} | {pm(acc)} | {net:+.4f} | {be} |")
+        lines.append(f"| {model} | {k} | {lab} | {len(g)} | {pm(f1)} | {pm(acc)} | {net:+.4f} | {be} |")
     return "\n".join(lines) + "\n"
 
 

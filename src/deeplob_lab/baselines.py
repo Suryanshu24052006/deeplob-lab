@@ -36,16 +36,25 @@ def main(argv=None) -> dict:
     p.add_argument("--feature-set", choices=["all", "returns", "book"], default="all",
                    help="returns = past mid-price changes only; book = spread and imbalance only. "
                         "If 'returns' alone scores close to 'all', the smoothed labels are doing much of the work.")
+    p.add_argument("--labels", choices=["fi2010", "future"], default="fi2010",
+                   help="future = labels recomputed from prices strictly after each event")
     p.add_argument("--out", default="results")
     a = p.parse_args(argv)
 
-    (xtr, ytr), (xva, yva), (xte, yte) = load_split(a.data_dir, a.horizon, max_cols=a.max_cols)
-    Xtr, Ytr = window_features(xtr, a.T, a.stride), window_labels(ytr, a.T, a.stride)
-    Xva, Yva = window_features(xva, a.T), window_labels(yva, a.T)
-    Xte, Yte = window_features(xte, a.T), window_labels(yte, a.T)
+    (xtr, ytr), (xva, yva), (xte, yte) = load_split(a.data_dir, a.horizon, max_cols=a.max_cols,
+                                                    labels=a.labels)
+    alpha = load_split.alpha
     cols = FEATURE_SETS[a.feature_set]
-    Xtr, Xva, Xte = Xtr[:, cols], Xva[:, cols], Xte[:, cols]
-    mids = mid_price(xte)[a.T - 1:]
+
+    def prep(x, y, stride=1):
+        X, Y = window_features(x, a.T, stride)[:, cols], window_labels(y, a.T, stride)
+        keep = Y >= 0  # -1 = invalid future window (stock boundary or end of block)
+        return X[keep], Y[keep], keep
+
+    Xtr, Ytr, _ = prep(xtr, ytr, a.stride)
+    Xva, Yva, _ = prep(xva, yva)
+    Xte, Yte, keep_te = prep(xte, yte)
+    mids = mid_price(xte)[a.T - 1:][keep_te]
 
     models = {
         "logreg": make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000, class_weight="balanced")),
@@ -61,9 +70,10 @@ def main(argv=None) -> dict:
                          "curve": equity_curve(mids, pred, hold=a.horizon)}
         print(f"{name:7s} test acc {results[name]['test']['accuracy']}  F1 {results[name]['test']['f1_macro']}")
 
-    out = Path(a.out) / f"baselines_{a.feature_set}_k{a.horizon}"
+    suffix = "_future" if a.labels == "future" else ""
+    out = Path(a.out) / f"baselines_{a.feature_set}_k{a.horizon}{suffix}"
     out.mkdir(parents=True, exist_ok=True)
-    (out / "metrics.json").write_text(json.dumps({"config": vars(a), **results}, indent=2))
+    (out / "metrics.json").write_text(json.dumps({"config": vars(a), "label_alpha": alpha, **results}, indent=2))
     return results
 
 

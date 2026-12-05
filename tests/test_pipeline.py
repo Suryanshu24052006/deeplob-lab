@@ -113,3 +113,28 @@ def test_equity_curve_matches_backtest():
     b = backtest(mid, pred, 1.0, hold=10)
     net_from_curve = c["gross_cum"][-1] - c["turnover_cum"][-1] * 1.0 / 1e4
     assert abs(net_from_curve - b["net_return"]) < 1e-5
+
+
+def test_future_labels_use_only_later_prices_and_skip_boundaries():
+    from deeplob_lab.data import future_labels, future_returns, matched_alpha
+    rng = np.random.default_rng(0)
+    n, k = 600, 10
+    mid = 1.0 + np.cumsum(rng.normal(0, 1e-3, n))
+    mid[300:] += 1.0  # a stock boundary: a jump far above 5 %
+    x = np.zeros((n, 40), dtype=np.float32)
+    x[:, 0], x[:, 2] = mid + 1e-4, mid - 1e-4
+    r, valid = future_returns(x, k)
+    t = 50
+    assert np.isclose(r[t], (mid[t + 1:t + k + 1].mean() - mid[t]) / mid[t], rtol=1e-4)
+    # rescaling prices at or before t leaves every later return unchanged
+    x2 = x.copy(); x2[:t + 1, [0, 2]] *= 1.01
+    assert np.allclose(future_returns(x2, k)[0][t + 1:n - k][valid[t + 1:n - k]],
+                       r[t + 1:n - k][valid[t + 1:n - k]], atol=1e-6)
+    # windows crossing the jump between events 299 and 300, and the last k events, are invalid
+    assert not valid[295] and not valid[289 + k] and valid[300] and not valid[n - 1]
+    alpha = matched_alpha(x, k, 0.4)
+    y = future_labels(x, k, alpha)
+    assert set(np.unique(y)) <= {-1, 0, 1, 2}
+    assert abs(np.mean(y[y >= 0] == 1) - 0.4) < 0.05
+    ds = LOBWindows(x, y, T=100, stride=3)
+    assert (ds.labels() >= 0).all() and len(ds) == len(np.flatnonzero(y[99:] >= 0)[::3])
