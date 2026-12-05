@@ -216,6 +216,12 @@ def main() -> None:
     data = {"generated": date.today().isoformat(), "note": a.note, "paper_f1": PAPER_F1,
             "runs": runs, "label_shares": shares, "mid_sample": sample, "label_lag": lag}
     (docs / "data.js").write_text("window.DLAB = " + json.dumps(data, separators=(",", ":")) + ";\n")
+    # bust browser caches: point index.html at this build's data.js
+    import re
+    import time
+    index = docs / "index.html"
+    if index.exists():
+        index.write_text(re.sub(r'src="data\.js(\?v=[^"]*)?"', f'src="data.js?v={int(time.time())}"', index.read_text()))
     print(f"{len(runs)} runs -> docs/data.js, figures -> {assets}")
 
 

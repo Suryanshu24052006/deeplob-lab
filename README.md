@@ -1,9 +1,21 @@
 # DeepLOB Lab
 
+![tests](https://github.com/Suryanshu24052006/deeplob-lab/actions/workflows/ci.yml/badge.svg)
+[![dashboard](https://img.shields.io/badge/live-dashboard-2b6cb0)](https://suryanshu24052006.github.io/deeplob-lab/)
+![python](https://img.shields.io/badge/python-3.10%2B-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+
 Reproduce **DeepLOB** (Zhang, Zohren & Roberts, *IEEE Transactions on Signal Processing*, 2019) on the
 FI-2010 limit order book benchmark, then test the benchmark itself.
 
-**Live dashboard:** https://suryanshu24052006.github.io/deeplob-lab/
+**In 30 seconds**
+- FI-2010 is the standard benchmark for deep learning on limit order books; papers report 80+ macro F1.
+- Its labels lag the price by 2–19 events, so the newest inputs already contain part of the answer.
+- Rebuilt from strictly future prices, the same models fall at k = 50 from **82 → 44 F1** (gradient
+  boosting) and **68 → 42 F1** (DeepLOB, trained here); chance is 33.
+- The lower-F1 models trade **better**: break-even cost rises from 0.03 bp to 1.66 bp per trade at k = 10.
+- PyTorch DeepLOB and Transformer, classical baselines, a cost-aware backtest, 11 tests with CI, and a
+  [live dashboard](https://suryanshu24052006.github.io/deeplob-lab/).
 
 ## Main finding
 
@@ -60,6 +72,30 @@ FI-2010 is the standard benchmark for deep order-book models, and most papers re
 This repo shows that much of that score can come from the alignment of the labels rather than from
 forecasting: a 10-feature tree model matches DeepLOB on the shipped labels, and every model falls to
 33–45 F1 (chance is 33) once the labels only use the future. Report results on both label types.
+
+## Questions this project prepares you for
+
+- **How did you find the label problem?** Simple features (past returns only) matched DeepLOB, which is
+  suspicious. Correlating each label with the future return while sliding the window's start showed the
+  peak 2–19 events *before* the labelled event.
+- **How do you know it is not just a harder task?** Class balance is matched (same share of "stationary"),
+  the order-book-only model does not drop (33.6 → 34.8 F1 at k = 10), and the honest-label model is more profitable.
+- **Why does F1 disagree with profit?** F1 rewards naming a move correctly even after it has happened;
+  a trade only earns from the part of the move that is still to come.
+- **Why split by time, not randomly?** Neighbouring events overlap almost completely; a random split puts
+  near-copies of test windows in training.
+- **What does break-even cost mean?** Gross return divided by total turnover: the per-trade cost (bp) at
+  which the strategy stops making money.
+- **Why z-score with training statistics only?** Using test-day statistics leaks the future level of
+  prices and volumes into the inputs.
+
+## Resume bullets
+
+- Reproduced DeepLOB (CNN-LSTM, PyTorch) on FI-2010 limit order book data and found the benchmark's labels
+  lag the price by 2–19 events; with leak-free labels, F1 fell from 82 to 44 (boosting) and 68 to 42
+  (DeepLOB), while break-even trading cost rose over 50× (0.03 → 1.66 bp).
+- Built the evaluation stack: 10-feature baselines, a cost-aware backtest with stock-boundary masking,
+  11 tests with CI, and a live Chart.js dashboard on GitHub Pages.
 
 ## Quick start
 
