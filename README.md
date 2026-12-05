@@ -19,24 +19,36 @@ and test whether better predictions survive trading costs.
 F1 is macro F1 in %. Paper figures: Table of Setup 2 results in arXiv:1808.03668.
 `python -m deeplob_lab.summarize` builds this table (mean ± std over seeds) from `results/`.
 
-### First finding (slice of 30,000 events per file, k = 10, 6 Dec 2026)
+### First findings (first 30,000 events of each file, 6 Dec 2026)
 
-| Baseline features | Logistic regression F1 | Gradient boosting F1 | Gross return, held 10 events, 0 bp |
-| --- | --- | --- | --- |
-| All ten | 78.71 | 78.76 | −0.036 / −0.027 |
-| Past returns + volatility only | 78.55 | 78.89 | −0.033 / −0.045 |
-| Spread + order imbalance only | 34.86 | 35.19 | not run |
+**Live dashboard:** https://suryanshu24052006.github.io/deeplob-lab/ (interactive charts, cost slider)
 
-Past price moves alone match the full feature set, and a classifier at about 79 macro F1 still
-loses money before any trading cost. That is consistent with FI-2010's smoothed labels rewarding
-moves that have already happened; check the label formula in Ntakaris et al. (2018) and repeat on
-the full data before quoting it.
+![F1 by feature set](assets/f1_by_features.png)
+
+| Gradient boosting features | F1 at k = 10 | F1 at k = 50 |
+| --- | --- | --- |
+| All ten | 78.76 | 81.46 |
+| Past returns and volatility only | 78.89 | 81.36 |
+| Spread and order imbalance only | 35.19 | 30.46 |
+| DeepLOB, as reported in the paper | 83.40 | 80.35 |
+
+Past price moves alone match the full feature set, and at k = 50 a tree model on ten features
+already matches the paper's DeepLOB. That is consistent with FI-2010's smoothed labels rewarding
+moves that have just happened (see the price chart below); check the label formula in
+Ntakaris et al. (2018) and repeat on the full data before quoting it.
+
+![Equity curves](assets/equity_curves.png)
+
+High F1 does not mean profit: at k = 10 the strategy loses money even before costs, and at k = 50
+its small gross gain disappears above about 0.2 bp per trade.
+
+![Labels](assets/labels.png)
 
 ## Quick start
 
 ```bash
 pip install -e ".[dev]"          # or: pip install -r requirements.txt
-pytest                            # 9 fast tests, no data needed (also run in GitHub Actions)
+pytest                            # 10 fast tests, no data needed (also run in GitHub Actions)
 
 # Smoke-test the whole pipeline on fake data (about a minute on CPU)
 python scripts/make_synthetic.py --out data_synthetic
@@ -49,6 +61,7 @@ python -m deeplob_lab.baselines --data-dir data --horizon 10
 python -m deeplob_lab.train --data-dir data --model deeplob --horizon 10      # use a GPU (Colab/Kaggle T4)
 python -m deeplob_lab.train --data-dir data --model transformer --horizon 10
 bash scripts/run_all.sh          # every run the results table needs, then the summary
+python scripts/build_site.py --results results --data-dir data   # refresh README charts + dashboard
 ```
 
 On a GPU add `--amp` (mixed precision). `notebooks/colab_quickstart.ipynb` runs all of this on a free
@@ -70,7 +83,9 @@ src/deeplob_lab/
   metrics.py    accuracy, macro P/R/F1, per-class F1, confusion matrix
   backtest.py   long/flat/short on predictions, holding period, costs, stock-boundary masking
   summarize.py  all results/*/metrics.json -> one markdown table
-scripts/        download_data.sh, make_synthetic.py, run_all.sh
+scripts/        download_data.sh, make_synthetic.py, run_all.sh, build_site.py (charts + dashboard data)
+docs/           index.html + data.js: the GitHub Pages dashboard
+assets/         README figures
 notebooks/      colab_quickstart.ipynb
 .github/        CI: pytest on every push
 tests/          shape, alignment, logits, learning, features and backtest tests

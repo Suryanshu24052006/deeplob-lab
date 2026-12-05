@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeepLOB Lab: results dashboard</title>
+<meta name="description" content="Reproducing DeepLOB on FI-2010: baselines, a label-smoothing check and a cost-aware backtest.">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="data.js"></script>
+<style>
+  :root { --ink:#1a202c; --quiet:#4a5568; --line:#e2e8f0; --bg:#f7fafc; --card:#fff;
+          --all:#2b6cb0; --returns:#c05621; --book:#718096; --up:#2f855a; --down:#c53030; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 19px; margin: 0 0 4px; }
+  .lead { color: var(--quiet); margin: 0 0 22px; max-width: 760px; }
+  .note { font-size: 13px; color: var(--quiet); }
+  .cards { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px,1fr)); gap:14px; margin: 0 0 26px; }
+  .card, section { background: var(--card); border:1px solid var(--line); border-radius: 10px; }
+  .card { padding: 16px 18px; }
+  .big { font-size: 30px; font-weight: 700; line-height: 1.1; }
+  .card p { margin: 6px 0 0; font-size: 13.5px; color: var(--quiet); }
+  section { padding: 20px 22px; margin: 0 0 18px; }
+  section > p { margin: 2px 0 14px; color: var(--quiet); font-size: 14px; }
+  .controls { display:flex; flex-wrap: wrap; gap: 14px 22px; align-items: center; margin: 0 0 12px; font-size: 14px; }
+  select, input[type=range] { font: inherit; }
+  select { padding: 4px 6px; border:1px solid var(--line); border-radius: 6px; background:#fff; }
+  .chart { position: relative; height: 320px; }
+  .two { display:grid; grid-template-columns: 1fr 1.6fr; gap: 18px; }
+  @media (max-width: 760px) { .two { grid-template-columns: 1fr; } .chart { height: 280px; } }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--quiet); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  a { color: var(--all); }
+  footer { margin-top: 28px; font-size: 13px; color: var(--quiet); }
+  ul { margin: 6px 0 0 18px; padding: 0; }
+  li { margin: 3px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DeepLOB Lab</h1>
+  <p class="lead">Reproducing <em>DeepLOB</em> (Zhang, Zohren &amp; Roberts, 2019) on the FI-2010 limit order book benchmark, and asking two questions the paper does not: how much of the score do simple features already reach, and does a high score make money after costs?</p>
+  <p class="note" id="note"></p>
+
+  <div class="cards" id="cards"></div>
+
+  <section>
+    <h2>Past returns alone carry almost all of the baseline's skill</h2>
+    <p>Macro F1 on the test days. "Past returns" uses only recent mid-price changes and volatility; "order book" uses only spread and order imbalance. Dashed line: DeepLOB as reported in the paper.</p>
+    <div class="controls">
+      <label>Model <select id="f1model"><option value="gbm">Gradient boosting</option><option value="logreg">Logistic regression</option></select></label>
+    </div>
+    <div class="chart"><canvas id="f1chart"></canvas></div>
+  </section>
+
+  <section>
+    <h2>Does a high F1 make money?</h2>
+    <p>Long when the model says up, short when it says down, flat otherwise; each position is held for k events. Drag the cost slider to re-price every trade.</p>
+    <div class="controls">
+      <label>Model <select id="eqmodel"><option value="gbm">Gradient boosting</option><option value="logreg">Logistic regression</option></select></label>
+      <label>Features <select id="eqfeat"><option value="all">All 10</option><option value="returns">Past returns only</option><option value="book">Order book only</option></select></label>
+      <label>Horizon <select id="eqk"></select></label>
+      <label>Cost <input type="range" id="eqcost" min="0" max="2" step="0.1" value="0"> <b id="eqcostv">0.0</b> bp</label>
+    </div>
+    <div class="chart"><canvas id="eqchart"></canvas></div>
+    <p class="note" id="eqsummary"></p>
+  </section>
+
+  <section>
+    <h2>What the labels look like</h2>
+    <p>Left: label mix on the test days by horizon. Right: one stock's first 1,500 test events with its k = 10 labels; "up" labels cluster just after rises and "down" just after falls.</p>
+    <div class="two">
+      <div class="chart"><canvas id="labchart"></canvas></div>
+      <div class="chart"><canvas id="midchart"></canvas></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Results table</h2>
+    <p>Macro F1 (%) on FI-2010, Setup 2: train on days 1–7, test on days 8–10.</p>
+    <table id="tbl"></table>
+  </section>
+
+  <section>
+    <h2>Read before quoting</h2>
+    <ul>
+      <li>FI-2010 labels compare smoothed mid-prices, so recent price moves already carry part of the answer. Always compare a deep model with the returns-only baseline.</li>
+      <li>Prices are normalised and trades fill at the mid-price, so returns are for comparing models, not money.</li>
+      <li>Each data file joins five stocks; the backtest skips the price jumps between them.</li>
+      <li>Baseline numbers here use a slice of the data (see the note above); full runs replace them.</li>
+    </ul>
+  </section>
+
+  <footer>
+    Code: <a href="https://github.com/Suryanshu24052006/deeplob-lab">github.com/Suryanshu24052006/deeplob-lab</a> ·
+    Paper: <a href="https://arxiv.org/abs/1808.03668">arXiv:1808.03668</a> ·
+    Data built <span id="built"></span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const D = window.DLAB, C = getComputedStyle(document.documentElement);
+  const col = n => C.getPropertyValue('--' + n).trim();
+  const FEAT = { all: 'All 10 features', returns: 'Past returns only', book: 'Order book only' };
+  const base = D.runs.filter(r => !r.deep);
+  const deep = D.runs.filter(r => r.deep);
+  const ks = [...new Set(base.map(r => r.k))].sort((a, b) => a - b);
+  const find = (m, f, k) => base.find(r => r.model === m && r.features === f && r.k === k);
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.color = col('quiet');
+
+  document.getElementById('note').textContent = D.note || '';
+  document.getElementById('built').textContent = D.generated;
+
+  // Headline cards
+  const card = (big, text) => `<div class="card"><div class="big">${big}</div><p>${text}</p></div>`;
+  const k0 = ks[0], kN = ks[ks.length - 1];
+  const r0 = find('gbm', 'returns', k0), b0 = find('gbm', 'book', k0), aN = find('gbm', 'all', kN);
+  const cards = [];
+  if (r0) cards.push(card(r0.f1.toFixed(1), `macro F1 at k = ${k0} from past returns alone (gradient boosting)`));
+  if (b0) cards.push(card(b0.f1.toFixed(1), `macro F1 at k = ${k0} from order book features alone`));
+  if (aN && D.paper_f1[kN]) cards.push(card(aN.f1.toFixed(1), `gradient boosting at k = ${kN}, against ${D.paper_f1[kN]} reported for DeepLOB`));
+  if (aN && aN.curve) {
+    const c = aN.curve, n = c.gross_cum.length - 1;
+    const be = c.turnover_cum[n] > 0 ? 1e4 * c.gross_cum[n] / c.turnover_cum[n] : 0;
+    cards.push(card(be > 0 ? be.toFixed(2) + ' bp' : 'none', `break-even cost per trade at k = ${kN}; above it the strategy loses money`));
+  }
+  document.getElementById('cards').innerHTML = cards.join('');
+
+  // F1 chart
+  const paperLines = { id: 'paperLines', afterDatasetsDraw(chart) {
+    const { ctx, scales: { x, y } } = chart; if (!x || !y || !chart.data.datasets.length) return;
+    const band = x.width / ks.length;
+    ctx.save(); ctx.strokeStyle = col('ink'); ctx.fillStyle = col('ink'); ctx.lineWidth = 2;
+    ctx.font = '12px ' + Chart.defaults.font.family; ctx.textAlign = 'right';
+    ks.forEach((k, i) => {
+      const v = D.paper_f1[k]; if (v == null) return;
+      const xc = x.getPixelForValue(i), half = band * 0.42, yy = y.getPixelForValue(v);
+      ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(xc - half, yy); ctx.lineTo(xc + half, yy); ctx.stroke();
+      ctx.setLineDash([]); ctx.fillText(`DeepLOB, paper: ${v}`, xc + half, yy - 7);
+    });
+    ctx.restore(); } };
+  const f1chart = new Chart(document.getElementById('f1chart'), {
+    type: 'bar', plugins: [paperLines],
+    data: { labels: ks.map(k => 'k = ' + k), datasets: [] },
+    options: { maintainAspectRatio: false, scales: { y: { min: 0, max: 105, title: { display: true, text: 'Macro F1 (%)' } } },
+               plugins: { tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y.toFixed(1)}` } } } }
+  });
+  function drawF1() {
+    const m = document.getElementById('f1model').value;
+    const sets = ['all', 'returns', 'book'].map(f => ({ label: FEAT[f], backgroundColor: col(f), order: 2,
+      data: ks.map(k => (find(m, f, k) || {}).f1 ?? null) }));
+    deep.forEach(r => { /* deep runs appear here once they exist */ });
+    f1chart.data.datasets = sets; f1chart.update();
+  }
+  document.getElementById('f1model').onchange = drawF1; drawF1();
+
+  // Equity chart
+  const eqk = document.getElementById('eqk');
+  eqk.innerHTML = ks.map(k => `<option value="${k}">k = ${k}</option>`).join('');
+  const eqchart = new Chart(document.getElementById('eqchart'), {
+    type: 'line', data: { datasets: [] },
+    options: { maintainAspectRatio: false, parsing: false, animation: false, interaction: { mode: 'nearest', intersect: false },
+               scales: { x: { type: 'linear', title: { display: true, text: 'decision number (one every k events)' } },
+                         y: { title: { display: true, text: 'cumulative return' } } },
+               elements: { point: { radius: 0 } } }
+  });
+  function drawEq() {
+    const m = document.getElementById('eqmodel').value, f = document.getElementById('eqfeat').value;
+    const k = +eqk.value, cost = +document.getElementById('eqcost').value;
+    document.getElementById('eqcostv').textContent = cost.toFixed(1);
+    const r = find(m, f, k);
+    if (!r || !r.curve) { eqchart.data.datasets = []; eqchart.update(); return; }
+    const c = r.curve;
+    const gross = c.x.map((x, i) => ({ x, y: c.gross_cum[i] }));
+    const net = c.x.map((x, i) => ({ x, y: c.gross_cum[i] - c.turnover_cum[i] * cost / 1e4 }));
+    eqchart.data.datasets = [
+      { label: 'Before costs', data: gross, borderColor: col('book'), borderWidth: 1.5 },
+      { label: `After ${cost.toFixed(1)} bp per trade`, data: net, borderColor: col('all'), borderWidth: 2 }];
+    eqchart.update();
+    const n = c.x.length - 1, endNet = net[n].y, be = c.turnover_cum[n] > 0 ? 1e4 * c.gross_cum[n] / c.turnover_cum[n] : 0;
+    document.getElementById('eqsummary').textContent =
+      `F1 ${r.f1.toFixed(1)} · final return ${endNet >= 0 ? '+' : ''}${endNet.toFixed(4)} at ${cost.toFixed(1)} bp · ` +
+      (be > 0 ? `break-even cost ${be.toFixed(2)} bp` : 'loses money even at zero cost');
+  }
+  ['eqmodel', 'eqfeat', 'eqk', 'eqcost'].forEach(id => document.getElementById(id).oninput = drawEq); drawEq();
+
+  // Label charts
+  const LS = D.label_shares || {}, lk = Object.keys(LS).map(Number).sort((a, b) => a - b);
+  if (lk.length) {
+    new Chart(document.getElementById('labchart'), {
+      type: 'bar', data: { labels: lk.map(String), datasets: [
+        { label: 'up', data: lk.map(k => LS[k].up), backgroundColor: col('up') },
+        { label: 'stationary', data: lk.map(k => LS[k].stationary), backgroundColor: '#a0aec0' },
+        { label: 'down', data: lk.map(k => LS[k].down), backgroundColor: col('down') }] },
+      options: { maintainAspectRatio: false, scales: { x: { stacked: true, title: { display: true, text: 'horizon k (events)' } },
+                 y: { stacked: true, max: 100, title: { display: true, text: 'share of labels (%)' } } } }
+    });
+  }
+  const S = D.mid_sample || {};
+  if (S.mid) {
+    const pts = v => S.mid.map((y, x) => S.label_k10[x] === v ? { x, y } : null).filter(Boolean);
+    new Chart(document.getElementById('midchart'), {
+      type: 'line', data: { datasets: [
+        { label: 'mid-price', data: S.mid.map((y, x) => ({ x, y })), borderColor: col('ink'), borderWidth: 1, pointRadius: 0 },
+        { type: 'scatter', label: 'label: up', data: pts(0), backgroundColor: col('up'), pointRadius: 2 },
+        { type: 'scatter', label: 'label: down', data: pts(2), backgroundColor: col('down'), pointRadius: 2 }] },
+      options: { maintainAspectRatio: false, parsing: false, animation: false,
+                 scales: { x: { type: 'linear', title: { display: true, text: 'event' } },
+                           y: { title: { display: true, text: 'mid-price (normalised)' } } } }
+    });
+  }
+
+  // Table
+  const rows = [['DeepLOB, paper', ...ks.map(k => D.paper_f1[k])]];
+  const deepModels = [...new Set(deep.map(r => r.model))];
+  deepModels.forEach(m => rows.push([m === 'deeplob' ? 'DeepLOB, this repo' : 'Transformer, this repo',
+    ...ks.map(k => { const v = deep.filter(r => r.model === m && r.k === k).map(r => r.f1);
+                     return v.length ? v.reduce((a, b) => a + b) / v.length : null; })]));
+  if (!deepModels.length) rows.push(['DeepLOB and Transformer, this repo', ...ks.map(() => 'GPU run pending')]);
+  [['gbm', 'Gradient boosting'], ['logreg', 'Logistic regression']].forEach(([m, name]) =>
+    ['all', 'returns', 'book'].forEach(f => rows.push([`${name}, ${FEAT[f].toLowerCase()}`, ...ks.map(k => (find(m, f, k) || {}).f1 ?? null)])));
+  const fmt = v => v == null ? '–' : typeof v === 'number' ? v.toFixed(2) : v;
+  document.getElementById('tbl').innerHTML = `<tr><th>Model</th>${ks.map(k => `<th class="num">k = ${k}</th>`).join('')}</tr>` +
+    rows.map(r => `<tr><td>${r[0]}</td>${r.slice(1).map(v => `<td class="num">${fmt(v)}</td>`).join('')}</tr>`).join('');
+})();
+</script>
+</body>
+</html>

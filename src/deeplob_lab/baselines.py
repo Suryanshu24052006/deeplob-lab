@@ -14,7 +14,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .backtest import backtest
+from .backtest import backtest, equity_curve
 from .data import load_split
 from .features import FEATURE_NAMES, mid_price, window_features, window_labels
 
@@ -57,7 +57,8 @@ def main(argv=None) -> dict:
         m.fit(Xtr, Ytr)
         pred = m.predict(Xte)
         results[name] = {"val": report(Yva, m.predict(Xva)), "test": report(Yte, pred),
-                         "backtest": [backtest(mids, pred, c, hold=h) for h in (1, a.horizon) for c in (0.0, 0.5, 1.0, 2.0)]}
+                         "backtest": [backtest(mids, pred, c, hold=h) for h in (1, a.horizon) for c in (0.0, 0.5, 1.0, 2.0)],
+                         "curve": equity_curve(mids, pred, hold=a.horizon)}
         print(f"{name:7s} test acc {results[name]['test']['accuracy']}  F1 {results[name]['test']['f1_macro']}")
 
     out = Path(a.out) / f"baselines_{a.feature_set}_k{a.horizon}"

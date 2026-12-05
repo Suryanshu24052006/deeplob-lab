@@ -102,3 +102,14 @@ def test_backtest_hold_period():
     mid = np.linspace(1.0, 1.1, 21)             # steady uptrend
     res = backtest(mid, np.zeros(21, dtype=int), 0.0, hold=5)
     assert res["hold"] == 5 and res["trades"] == 1 and res["gross_return"] > 0
+
+
+def test_equity_curve_matches_backtest():
+    from deeplob_lab.backtest import equity_curve
+    rng = np.random.default_rng(1)
+    mid = 1 + np.cumsum(rng.normal(0, 1e-3, 500))
+    pred = rng.integers(0, 3, 500)
+    c = equity_curve(mid, pred, hold=10, points=50)
+    b = backtest(mid, pred, 1.0, hold=10)
+    net_from_curve = c["gross_cum"][-1] - c["turnover_cum"][-1] * 1.0 / 1e4
+    assert abs(net_from_curve - b["net_return"]) < 1e-5

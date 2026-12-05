@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["torch>=2.1", "numpy>=1.24", "scikit-learn>=1.3"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "matplotlib>=3.7"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

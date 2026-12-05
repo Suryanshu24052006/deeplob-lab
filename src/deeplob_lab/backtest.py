@@ -53,3 +53,22 @@ def backtest(mid: np.ndarray, pred: np.ndarray, cost_bps: float = 1.0, max_abs_r
         "max_drawdown": float(drawdown.min()),
         "sharpe_per_period": float(net.mean() / std) if std > 0 else 0.0,
     }
+
+
+def equity_curve(mid: np.ndarray, pred: np.ndarray, hold: int = 1, max_abs_ret: float = 0.05,
+                 points: int = 400) -> dict:
+    """Cumulative gross return and cumulative turnover, downsampled to about `points` values.
+
+    Net equity at any cost c (bp) is then gross_cum - turnover_cum * c / 1e4, so a chart can
+    re-price the strategy for any cost without the raw predictions.
+    """
+    idx = np.arange(0, len(mid) - hold, hold)
+    pos = SIGNAL[pred[idx]].astype(np.float64)
+    ret = (mid[idx + hold] - mid[idx]) / np.maximum(np.abs(mid[idx]), 1e-9)
+    ret[np.abs(ret) > max_abs_ret] = 0.0
+    gross = np.cumsum(pos * ret)
+    turn = np.cumsum(np.abs(np.diff(np.concatenate([[0.0], pos]))))
+    step = max(1, len(gross) // points)
+    keep = np.unique(np.append(np.arange(0, len(gross), step), len(gross) - 1))
+    return {"hold": hold, "x": keep.tolist(),
+            "gross_cum": np.round(gross[keep], 6).tolist(), "turnover_cum": turn[keep].tolist()}

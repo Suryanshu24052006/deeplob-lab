@@ -16,7 +16,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from .backtest import backtest
+from .backtest import backtest, equity_curve
 from .data import LOBWindows, class_weights, load_split
 from .features import mid_price
 from .metrics import report
@@ -127,7 +127,8 @@ def main(argv=None) -> dict:
     trading = [backtest(mids, te_pred, c, hold=h) for h in (1, a.horizon) for c in (0.0, 0.5, 1.0, 2.0)]
 
     result = {"run": run, "config": vars(a), "params": n_params, "best_epoch": best_epoch,
-              "history": history, "test": test, "backtest": trading}
+              "history": history, "test": test, "backtest": trading,
+              "curve": equity_curve(mids, te_pred, hold=a.horizon)}
     (out / "metrics.json").write_text(json.dumps(result, indent=2))
     print(f"\nTEST  acc {test['accuracy']}  P {test['precision_macro']}  R {test['recall_macro']}  "
           f"F1 {test['f1_macro']}   (written to {out / 'metrics.json'})")
